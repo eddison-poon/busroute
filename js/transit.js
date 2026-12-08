@@ -25,6 +25,7 @@ export const KIND_LABEL = {
   express: "Express",
   night: "Night",
   community: "Community",
+  subway: "Subway",
 };
 
 export function addDays(parts, delta) {
@@ -133,12 +134,37 @@ export function walkMinutes(meters) {
 }
 
 export function kindFromRoute(routeId) {
-  const number = Number(routeId);
+  const id = String(routeId);
+  if (id.startsWith("s")) return "subway";
+  const number = Number(id);
   if (number >= 300 && number <= 399) return "night";
   if (number >= 900 && number <= 999) return "express";
   if (number >= 500 && number <= 599) return "streetcar";
   if (number >= 400 && number <= 499) return "community";
   return "bus";
+}
+
+/** Subway, streetcar, or bus. Night streetcars stay with streetcar; other night routes stay with bus. */
+export function modeForRoute(routeId, route) {
+  if (route?.k === "subway" || route?.t === 1 || String(routeId).startsWith("s")) return "subway";
+  if (route?.k === "streetcar" || route?.t === 0) return "streetcar";
+  return "bus";
+}
+
+/** One alert sentence. Feeds often repeat the header at the start of the description. */
+export function alertCopy(header, description) {
+  const h = (header || "").trim();
+  const d = (description || "").trim();
+  if (!d) return h;
+  if (!h) return d;
+  const hl = h.toLowerCase();
+  const dl = d.toLowerCase();
+  if (dl.startsWith(hl) || hl.startsWith(dl)) return d.length >= h.length ? d : h;
+  let prefix = 0;
+  const limit = Math.min(hl.length, dl.length);
+  while (prefix < limit && hl[prefix] === dl[prefix]) prefix += 1;
+  if (prefix >= 12) return d.length >= h.length ? d : h;
+  return `${h} ${d}`;
 }
 
 export function describeHeadsign(headsign) {
