@@ -1,0 +1,10 @@
+{
+  "name": "busroute",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node proxy/dev-server.mjs",
+    "test": "node --test",
+    "build-data": "python3 scripts/build_data.py"
+  }
+}

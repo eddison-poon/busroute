@@ -1,0 +1,6 @@
+.cache/
+__pycache__/
+*.tmp
+.wrangler/
+node_modules/
+.DS_Store

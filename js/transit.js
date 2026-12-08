@@ -1,0 +1,301 @@
+/** Pure timetable helpers. No DOM, so Node tests and the page share them. */
+
+const TORONTO = "America/Toronto";
+
+const torontoFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: TORONTO,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+const clockFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: TORONTO,
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+export const KIND_LABEL = {
+  bus: "Bus",
+  streetcar: "Streetcar",
+  express: "Express",
+  night: "Night",
+  community: "Community",
+};
+
+export function addDays(parts, delta) {
+  const utc = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + delta));
+  return {
+    year: utc.getUTCFullYear(),
+    month: utc.getUTCMonth() + 1,
+    day: utc.getUTCDate(),
+  };
+}
+
+export function torontoParts(ms) {
+  const parts = torontoFormatter.formatToParts(new Date(ms));
+  const get = (type) => Number(parts.find((part) => part.type === type)?.value);
+  let year = get("year");
+  let month = get("month");
+  let day = get("day");
+  let hour = get("hour");
+  const minute = get("minute");
+  const second = get("second");
+  if (hour === 24) {
+    hour = 0;
+    const next = addDays({ year, month, day }, 1);
+    year = next.year;
+    month = next.month;
+    day = next.day;
+  }
+  return { year, month, day, hour, minute, second };
+}
+
+/** Convert a Toronto wall-clock time to a UTC epoch in milliseconds. */
+export function torontoLocalToUtc(year, month, day, hour, minute) {
+  let utc = Date.UTC(year, month - 1, day, hour, minute, 0);
+  const want = utc;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const parts = torontoParts(utc);
+    const got = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    const diff = want - got;
+    if (diff === 0) return utc;
+    utc += diff;
+  }
+  return utc;
+}
+
+export function ymd(parts) {
+  return `${parts.year}${String(parts.month).padStart(2, "0")}${String(parts.day).padStart(2, "0")}`;
+}
+
+/** GTFS calendar days are Monday-first. `parts` is a civil date. */
+export function activeServiceIds(bundle, parts) {
+  const key = ymd(parts);
+  const dow = new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
+  const index = dow === 0 ? 6 : dow - 1;
+  const exception = bundle.exceptions?.[key] || {};
+  const removed = new Set((exception.remove || []).map(String));
+  const ids = [];
+  for (const service of bundle.services || []) {
+    if (key < service.start || key > service.end) continue;
+    if (service.days[index] && !removed.has(String(service.id))) ids.push(String(service.id));
+  }
+  for (const id of exception.add || []) {
+    const value = String(id);
+    if (!ids.includes(value)) ids.push(value);
+  }
+  return ids;
+}
+
+export function decodeDeltas(encoded) {
+  if (!encoded) return [];
+  const parts = String(encoded).split(",");
+  const out = new Array(parts.length);
+  let value = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    value = index === 0 ? Number(parts[0]) : value + Number(parts[index]);
+    out[index] = value;
+  }
+  return out;
+}
+
+export function haversine(lat1, lon1, lat2, lon2) {
+  const radius = 6371000;
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dLon / 2) ** 2;
+  return 2 * radius * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export function nearestStops(stops, lat, lon, limit = 8) {
+  const ranked = stops.map((stop) => ({
+    s: stop,
+    d: haversine(lat, lon, stop.a, stop.o),
+  }));
+  ranked.sort((a, b) => a.d - b.d);
+  return ranked.slice(0, limit);
+}
+
+export function formatDistance(meters) {
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+export function walkMinutes(meters) {
+  return Math.max(1, Math.round(meters / 80));
+}
+
+export function kindFromRoute(routeId) {
+  const number = Number(routeId);
+  if (number >= 300 && number <= 399) return "night";
+  if (number >= 900 && number <= 999) return "express";
+  if (number >= 500 && number <= 599) return "streetcar";
+  if (number >= 400 && number <= 499) return "community";
+  return "bus";
+}
+
+export function describeHeadsign(headsign) {
+  const text = headsign || "";
+  const towards = text.match(/towards\s+(.+)$/i);
+  const dest = (towards ? towards[1] : text).trim();
+  const compass = text.match(/^(North|South|East|West)\b/i);
+  const boundMap = {
+    north: "Northbound",
+    south: "Southbound",
+    east: "Eastbound",
+    west: "Westbound",
+  };
+  const bound = compass ? boundMap[compass[1].toLowerCase()] : "";
+  return { dest, bound };
+}
+
+/**
+ * Next departure epochs for one route pattern.
+ * `serviceTimes` is [[serviceId, deltaEncodedMinutes], ...].
+ * Minutes may pass 24:00; those belong to the service day they are stored on.
+ */
+export function nextDepartures(serviceTimes, bundle, nowMs, limit = 3) {
+  const byService = new Map(
+    (serviceTimes || []).map(([id, encoded]) => [String(id), decodeDeltas(encoded)]),
+  );
+  const today = torontoParts(nowMs);
+  const hits = [];
+  for (const delta of [-1, 0, 1]) {
+    const day = delta === 0 ? today : addDays(today, delta);
+    const active = activeServiceIds(bundle, day);
+    if (!active.length) continue;
+    const midnight = torontoLocalToUtc(day.year, day.month, day.day, 0, 0);
+    const threshold = Math.floor((nowMs - 30000 - midnight) / 60000);
+    for (const serviceId of active) {
+      const minutes = byService.get(serviceId);
+      if (!minutes) continue;
+      let start = 0;
+      if (threshold > 0) {
+        let lo = 0;
+        let hi = minutes.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (minutes[mid] < threshold) lo = mid + 1;
+          else hi = mid;
+        }
+        start = lo;
+      }
+      let taken = 0;
+      for (let index = start; index < minutes.length; index += 1) {
+        const when = midnight + minutes[index] * 60000;
+        if (when < nowMs - 30000) continue;
+        hits.push(when);
+        taken += 1;
+        if (taken >= limit) break;
+      }
+    }
+  }
+  hits.sort((a, b) => a - b);
+  const unique = [];
+  for (const when of hits) {
+    if (unique.length && when - unique[unique.length - 1] < 30000) continue;
+    unique.push(when);
+    if (unique.length === limit) break;
+  }
+  return unique;
+}
+
+/**
+ * Hide far-future trips when the same route has something sooner.
+ * A route with nothing in the horizon still shows its next trip.
+ */
+export function focusArrivals(rows, nowMs, horizonMs = 3 * 60 * 60 * 1000) {
+  const soonRoutes = new Set();
+  for (const row of rows) {
+    if (row.merged.some((item) => item.when - nowMs <= horizonMs)) soonRoutes.add(String(row.route));
+  }
+  const focused = [];
+  for (const row of rows) {
+    const soon = row.merged.filter((item) => item.when - nowMs <= horizonMs).slice(0, 3);
+    if (soon.length) {
+      focused.push({ ...row, merged: soon });
+      continue;
+    }
+    if (soonRoutes.has(String(row.route))) continue;
+    if (row.merged.length) focused.push({ ...row, merged: row.merged.slice(0, 1) });
+  }
+  return focused;
+}
+
+/** Prefer live predictions, then fill with the timetable. */
+export function mergeArrivals(scheduled, live, nowMs, limit = 3) {
+  const liveTimes = [...live].filter((when) => when >= nowMs - 45000).sort((a, b) => a - b);
+  const timetable = [...scheduled].filter((when) => when >= nowMs - 45000).sort((a, b) => a - b);
+  if (!liveTimes.length) {
+    return timetable.slice(0, limit).map((when) => ({ when, live: false }));
+  }
+  const out = [];
+  for (const when of liveTimes) {
+    if (out.length && when - out[out.length - 1].when < 30000) continue;
+    out.push({ when, live: true });
+    if (out.length === limit) return out;
+  }
+  for (const when of timetable) {
+    if (out.some((item) => Math.abs(item.when - when) < 90000)) continue;
+    out.push({ when, live: false });
+    if (out.length === limit) break;
+  }
+  out.sort((a, b) => a.when - b.when);
+  return out;
+}
+
+export function formatRelative(whenMs, nowMs) {
+  const minutes = Math.round((whenMs - nowMs) / 60000);
+  if (minutes <= 0) return "Due";
+  if (minutes === 1) return "1 min";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (rest === 0) return hours === 1 ? "1 hr" : `${hours} hr`;
+  return `${hours} hr ${rest} min`;
+}
+
+export function formatClock(whenMs, nowMs) {
+  const when = torontoParts(whenMs);
+  const now = torontoParts(nowMs);
+  const clock = clockFormatter.format(whenMs);
+  const whenKey = ymd(when);
+  const nowKey = ymd(now);
+  if (whenKey === nowKey) return clock;
+  if (whenKey === ymd(addDays(now, 1))) return `Tomorrow ${clock}`;
+  return `${when.month}/${when.day} ${clock}`;
+}
+
+export function TripIndex(buffer) {
+  const view = new DataView(buffer);
+  const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  if (magic !== "TRP1") throw new Error("unexpected trip index");
+  const count = view.getUint32(4, true);
+  const base = 8;
+  const stride = 6;
+  return {
+    count,
+    head(tripId) {
+      const id = Number(tripId);
+      if (!Number.isFinite(id)) return null;
+      let lo = 0;
+      let hi = count - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const offset = base + mid * stride;
+        const value = view.getUint32(offset, true);
+        if (value === id) return view.getUint16(offset + 4, true);
+        if (value < id) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      return null;
+    },
+  };
+}

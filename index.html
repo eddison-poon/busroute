@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <meta name="description" content="Nearby TTC buses and streetcars: stops, destinations, and the next arrivals.">
+  <title>Nearby · Toronto buses and streetcars</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <a class="skip" href="#stops">Skip to stops</a>
+  <header class="top">
+    <div class="top-inner">
+      <div>
+        <p class="eyebrow">Toronto surface transit</p>
+        <h1>Nearby</h1>
+      </div>
+      <button type="button" id="refresh" class="btn ghost">Refresh</button>
+    </div>
+  </header>
+  <div id="banner" class="banner" role="status"></div>
+  <div class="layout">
+    <section class="locator" aria-label="Choose a location">
+      <div class="loc-actions">
+        <button type="button" id="use-location" class="btn primary">Use my location</button>
+        <button type="button" id="use-demo" class="btn">Downtown demo</button>
+      </div>
+      <form id="search-form" class="search" role="search">
+        <label class="sr-only" for="search">Search an address in Toronto</label>
+        <input id="search" name="q" placeholder="Search an address" autocomplete="off" enterkeyhint="search">
+        <button class="btn" type="submit">Search</button>
+      </form>
+      <ul id="search-results" class="results" hidden></ul>
+      <div id="map" role="application" aria-label="Map. Tap or click to drop a pin."></div>
+      <p id="place" class="place"></p>
+      <details class="coords">
+        <summary>Enter coordinates</summary>
+        <form id="coord-form" class="coord-form">
+          <label>Latitude <input id="lat" name="lat" inputmode="decimal" required></label>
+          <label>Longitude <input id="lng" name="lng" inputmode="decimal" required></label>
+          <button class="btn" type="submit">Go</button>
+        </form>
+      </details>
+    </section>
+    <div class="board">
+      <div id="alerts" class="alerts" role="region" aria-label="Service alerts"></div>
+      <main id="stops"></main>
+    </div>
+  </div>
+  <footer>
+    <p>Contains information licensed under the <a href="https://open.toronto.ca/open-data-licence/">Open Government Licence – Toronto</a>.</p>
+    <p>Schedules are the TTC surface GTFS published by the City of Toronto. Predictions come from the TTC BusTime GTFS-Realtime feeds. Subway arrivals are not listed.</p>
+  </footer>
+  <noscript>
+    <p class="banner">JavaScript is required to list nearby stops.</p>
+  </noscript>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
