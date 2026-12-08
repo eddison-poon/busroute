@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { TripIndex, activeServiceIds, nearestStops, nextDepartures } from "../js/transit.js";
+import { TripIndex, activeServiceIds, modeForRoute, nearestStops, nextDepartures } from "../js/transit.js";
 
 const bundle = JSON.parse(fs.readFileSync(new URL("../data/stops.json", import.meta.url), "utf8"));
 const tripBuffer = fs.readFileSync(new URL("../data/trips.bin", import.meta.url));
@@ -10,9 +10,15 @@ test("published schedule covers the current board and the demo pin", () => {
   assert.equal(bundle.attribution, "Contains information licensed under the Open Government Licence - Toronto");
   assert.ok(bundle.start <= "20261208");
   assert.ok(bundle.end >= "20261208");
-  assert.deepEqual(activeServiceIds(bundle, { year: 2026, month: 12, day: 8 }), ["3"]);
-  assert.deepEqual(activeServiceIds(bundle, { year: 2026, month: 12, day: 12 }), ["2"]);
-  assert.deepEqual(activeServiceIds(bundle, { year: 2026, month: 12, day: 13 }), ["1"]);
+  const tuesday = activeServiceIds(bundle, { year: 2026, month: 12, day: 8 });
+  const saturday = activeServiceIds(bundle, { year: 2026, month: 12, day: 12 });
+  const sunday = activeServiceIds(bundle, { year: 2026, month: 12, day: 13 });
+  assert.ok(tuesday.includes("3"));
+  assert.ok(saturday.includes("2"));
+  assert.ok(sunday.includes("1"));
+  const subwayServices = (bundle.services || []).filter((service) => String(service.id).startsWith("s"));
+  assert.ok(subwayServices.length >= 1);
+  assert.ok(tuesday.some((id) => String(id).startsWith("s")));
 
   const near = nearestStops(bundle.stops, 43.6525, -79.3791, 8);
   assert.ok(near[0].d < 80, `nearest stop was ${near[0].d} m`);
@@ -31,6 +37,20 @@ test("published schedule covers the current board and the demo pin", () => {
   }
   assert.ok(towards);
   assert.ok(arrivals >= 3, `expected afternoon arrivals, saw ${arrivals}`);
+
+  const subwayStops = bundle.stops.filter((stop) =>
+    stop.r.some((route) => modeForRoute(route[0], bundle.routes[route[0]]) === "subway"),
+  );
+  assert.ok(subwayStops.length > 40, `subway stops ${subwayStops.length}`);
+  const queenSubway = nearestStops(subwayStops, 43.6525, -79.3791, 1);
+  assert.ok(queenSubway[0].d < 500, `nearest subway was ${queenSubway[0].d} m`);
+  const subwayStop = queenSubway[0].s;
+  const subwayCell = JSON.parse(fs.readFileSync(new URL(`../data/cells/${subwayStop.g}.json`, import.meta.url), "utf8"));
+  const subwayArrivals = (subwayCell[subwayStop.i] || []).reduce(
+    (count, row) => count + nextDepartures(row[3], bundle, now, 3).length,
+    0,
+  );
+  assert.ok(subwayArrivals >= 1, "expected a scheduled subway arrival near Queen");
 
   const index = TripIndex(tripBuffer.buffer.slice(tripBuffer.byteOffset, tripBuffer.byteOffset + tripBuffer.byteLength));
   assert.ok(index.count > 1000);

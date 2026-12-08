@@ -8,6 +8,7 @@
   --streetcar: #9a3412;
   --express: #166534;
   --night: #1e3a8a;
+  --subway: #111827;
   --community: #0f766e;
   --live: #047857;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 10px 28px rgba(16, 24, 40, 0.06);
@@ -264,6 +265,35 @@ summary:focus-visible,
   font-size: 0.92rem;
 }
 
+.meta a.walk {
+  color: inherit;
+  font-weight: 700;
+  text-underline-offset: 2px;
+}
+
+.modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.chip {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid #c5cad3;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.chip[aria-pressed="true"].subway { background: var(--subway); color: #facc15; border-color: var(--subway); }
+.chip[aria-pressed="true"].streetcar { background: var(--streetcar); color: #fff; border-color: var(--streetcar); }
+.chip[aria-pressed="true"].bus { background: var(--bus); color: #fff; border-color: var(--bus); }
+
 .access {
   display: inline-block;
   margin-left: 6px;
@@ -302,6 +332,7 @@ summary:focus-visible,
 .badge.express { background: var(--express); }
 .badge.night { background: var(--night); }
 .badge.community { background: var(--community); }
+.badge.subway { background: var(--subway); color: #facc15; }
 
 .dest {
   font-size: 1.05rem;

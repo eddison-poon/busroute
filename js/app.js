@@ -1,6 +1,7 @@
 import {
   KIND_LABEL,
   TripIndex,
+  alertCopy,
   describeHeadsign,
   formatClock,
   focusArrivals,
@@ -8,6 +9,7 @@ import {
   formatRelative,
   kindFromRoute,
   mergeArrivals,
+  modeForRoute,
   nearestStops,
   nextDepartures,
   torontoParts,
@@ -34,6 +36,7 @@ const state = {
   tripsLoading: null,
   renderToken: 0,
   liveToken: 0,
+  modes: { subway: true, streetcar: true, bus: true },
 };
 
 const els = {};
@@ -277,8 +280,24 @@ function liveGroups(stopId) {
   return grouped;
 }
 
+function modeOf(routeId) {
+  return modeForRoute(routeId, state.bundle.routes[String(routeId)]);
+}
+
+function modeEnabled(routeId) {
+  return state.modes[modeOf(routeId)] !== false;
+}
+
+function stopsForModes() {
+  return state.bundle.stops.filter((stop) => stop.r.some((route) => modeEnabled(route[0])));
+}
+
+function rankedStops(limit = 16) {
+  return nearestStops(stopsForModes(), state.place.lat, state.place.lon, limit);
+}
+
 function rowsFor(stop, now) {
-  const patterns = patternsFor(stop);
+  const patterns = patternsFor(stop).filter((pattern) => modeEnabled(pattern.route));
   const grouped = state.live ? liveGroups(stop.i) : new Map();
   const used = new Set();
   const rows = [];
@@ -293,6 +312,7 @@ function rowsFor(stop, now) {
   for (const [key, times] of grouped) {
     if (used.has(key)) continue;
     const [route, head] = key.split("|");
+    if (!modeEnabled(route)) continue;
     const merged = mergeArrivals([], times, now, 3);
     if (!merged.length) continue;
     rows.push({
@@ -302,7 +322,11 @@ function rowsFor(stop, now) {
       merged,
     });
   }
-  rows.sort((a, b) => Number(a.route) - Number(b.route) || a.dir - b.dir || a.head - b.head);
+  rows.sort((a, b) => {
+    const an = Number(routeMeta(a.route).badge);
+    const bn = Number(routeMeta(b.route).badge);
+    return an - bn || a.dir - b.dir || a.head - b.head;
+  });
   return focusArrivals(rows, now);
 }
 
@@ -337,7 +361,9 @@ function relevantAlerts(stops) {
   const routes = new Set();
   const ids = new Set(stops.map(({ s }) => s.i));
   for (const { s } of stops) {
-    for (const route of s.r) routes.add(String(route[0]));
+    for (const route of s.r) {
+      if (modeEnabled(route[0])) routes.add(String(route[0]));
+    }
   }
   return (state.live?.alerts || [])
     .filter((alert) => {
@@ -352,11 +378,7 @@ function renderAlerts(stops) {
   const root = $("alerts");
   root.replaceChildren();
   for (const alert of relevantAlerts(stops)) {
-    const header = (alert.header || "").trim();
-    const description = (alert.description || "").trim();
-    const text = !description || description === header || description.startsWith(header)
-      ? description || header
-      : `${header}. ${description}`;
+    const text = alertCopy(alert.header, alert.description);
     const body = alert.url
       ? el("a", { href: alert.url, target: "_blank", rel: "noopener noreferrer" }, text)
       : text;
@@ -372,7 +394,14 @@ function renderAlerts(stops) {
 function routeMeta(routeId) {
   const known = state.bundle.routes[String(routeId)];
   const kind = known?.k || kindFromRoute(routeId);
-  return { kind, label: KIND_LABEL[kind] || "Bus", longName: known?.l || "" };
+  const badge = known?.n || String(routeId).replace(/^s/, "");
+  return { kind, label: KIND_LABEL[kind] || "Bus", longName: known?.l || "", badge };
+}
+
+function walkHref(stop) {
+  const origin = `${state.place.lat},${state.place.lon}`;
+  const destination = `${stop.a},${stop.o}`;
+  return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${destination}&travelmode=walking`;
 }
 
 function renderStops(shown, more) {
@@ -380,7 +409,7 @@ function renderStops(shown, more) {
   const now = Date.now();
   root.replaceChildren();
   if (!shown.length) {
-    root.append(el("p", { class: "empty" }, "No surface stops found."));
+    root.append(el("p", { class: "empty" }, "No stops for the selected modes."));
     return;
   }
   if (shown[0].d > 1200) {
@@ -392,7 +421,13 @@ function renderStops(shown, more) {
     const title = el("h2", {}, stop.n);
     card.append(title);
     const meta = el("p", { class: "meta" });
-    meta.append(`Stop ${stop.c} · ${formatDistance(d)} · ${walkMinutes(d)} min walk`);
+    meta.append(`Stop ${stop.c} · ${formatDistance(d)} · `);
+    meta.append(el("a", {
+      class: "walk",
+      href: walkHref(stop),
+      target: "_blank",
+      rel: "noopener noreferrer",
+    }, `${walkMinutes(d)} min walk`));
     if (stop.w === 1) meta.append(el("span", { class: "access" }, "Accessible"));
     card.append(meta);
     if (!rows.length) {
@@ -423,7 +458,7 @@ function renderStops(shown, more) {
       card.append(
         el("div", { class: "route" }, [
           el("div", { class: `badge ${metaRoute.kind}` }, [
-            row.route,
+            metaRoute.badge,
             el("span", { class: "sr-only" }, ` ${metaRoute.label}`),
           ]),
           el("div", {}, [
@@ -472,7 +507,7 @@ function renderMarkers(shown) {
 async function renderBoard() {
   if (!state.bundle) return;
   const token = ++state.renderToken;
-  const ranked = nearestStops(state.bundle.stops, state.place.lat, state.place.lon, 16);
+  const ranked = rankedStops(16);
   const shown = ranked.slice(0, state.showCount);
   await ensureCells([...new Set(shown.map(({ s }) => s.g))]);
   if (token !== state.renderToken) return;
@@ -486,8 +521,9 @@ async function renderBoard() {
 async function refreshLive(shown) {
   if (!state.proxy || !state.bundle) return;
   if (document.hidden) return;
-  const stops = shown || nearestStops(state.bundle.stops, state.place.lat, state.place.lon, state.showCount);
-  const ids = stops.map(({ s }) => s.i);
+  const stops = shown || rankedStops(state.showCount);
+  const ids = stops.map(({ s }) => s.i).filter((id) => /^\d+$/.test(id));
+  if (!ids.length) return;
   const token = ++state.liveToken;
   try {
     const board = await fetchBoard(state.proxy, ids);
@@ -531,7 +567,11 @@ async function searchAddress(query) {
     button.addEventListener("click", () => {
       state.followGeo = false;
       list.hidden = true;
-      const shortName = result.name || result.display_name.split(",")[0];
+      const parts = result.display_name.split(",").map((part) => part.trim());
+      const named = (result.name || "").trim();
+      const shortName = named && !/^\d+$/.test(named)
+        ? named
+        : (/^\d+$/.test(parts[0]) && parts[1] ? `${parts[0]} ${parts[1]}` : (named || parts[0]));
       setPlace({
         lat: Number(result.lat),
         lon: Number(result.lon),
@@ -555,9 +595,7 @@ function wire() {
   });
   $("refresh").addEventListener("click", () => {
     paintTimes();
-    const shown = state.bundle
-      ? nearestStops(state.bundle.stops, state.place.lat, state.place.lon, state.showCount)
-      : null;
+    const shown = state.bundle ? rankedStops(state.showCount) : null;
     void refreshLive(shown || undefined);
     if (!state.proxy) renderBanner();
   });
@@ -569,6 +607,19 @@ function wire() {
       const list = $("search-results");
       list.hidden = false;
       list.replaceChildren(el("li", {}, "Address search failed. Enter coordinates instead."));
+    });
+  });
+  document.querySelectorAll(".chip").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = button.getAttribute("data-mode");
+      if (!mode || !(mode in state.modes)) return;
+      const turningOff = state.modes[mode];
+      const enabled = Object.values(state.modes).filter(Boolean).length;
+      if (turningOff && enabled === 1) return;
+      state.modes[mode] = !state.modes[mode];
+      button.setAttribute("aria-pressed", state.modes[mode] ? "true" : "false");
+      state.showCount = 8;
+      void renderBoard();
     });
   });
   $("coord-form").addEventListener("submit", (event) => {
@@ -601,15 +652,13 @@ async function boot() {
     }, 15000);
     setInterval(() => {
       if (!document.hidden) {
-        const shown = nearestStops(state.bundle.stops, state.place.lat, state.place.lon, state.showCount);
-        void refreshLive(shown);
+        void refreshLive(rankedStops(state.showCount));
       }
     }, REFRESH_MS);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden || !state.bundle) return;
       paintTimes();
-      const shown = nearestStops(state.bundle.stops, state.place.lat, state.place.lon, state.showCount);
-      void refreshLive(shown);
+      void refreshLive(rankedStops(state.showCount));
     });
   } catch {
     $("stops").replaceChildren(

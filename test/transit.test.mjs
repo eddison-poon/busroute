@@ -3,12 +3,15 @@ import test from "node:test";
 import {
   TripIndex,
   activeServiceIds,
+  alertCopy,
   decodeDeltas,
   describeHeadsign,
   focusArrivals,
   formatRelative,
   haversine,
+  kindFromRoute,
   mergeArrivals,
+  modeForRoute,
   nextDepartures,
   torontoLocalToUtc,
   torontoParts,
@@ -84,6 +87,29 @@ test("live predictions replace the timetable and can be filled out", () => {
   assert.equal(merged[0].live, true);
   assert.equal(merged.length, 3);
   assert.ok(merged.slice(1).every((item) => item.live === false));
+});
+
+test("alert text does not repeat a shared opening", () => {
+  assert.equal(
+    alertCopy(
+      "Castle Frank: Elevator 5D1L out.",
+      "Castle Frank: Elevator out of service between Castle Frank Rd entrance and Line 2.",
+    ),
+    "Castle Frank: Elevator out of service between Castle Frank Rd entrance and Line 2.",
+  );
+  assert.equal(
+    alertCopy("501 Queen: Detour eastbound via", "501 Queen: Detour eastbound via King St E."),
+    "501 Queen: Detour eastbound via King St E.",
+  );
+});
+
+test("subway, streetcar, and bus modes", () => {
+  assert.equal(kindFromRoute("s2"), "subway");
+  assert.equal(kindFromRoute("501"), "streetcar");
+  assert.equal(modeForRoute("s1", { k: "subway", t: 1 }), "subway");
+  assert.equal(modeForRoute("301", { k: "night", t: 0 }), "streetcar");
+  assert.equal(modeForRoute("320", { k: "night", t: 3 }), "bus");
+  assert.equal(modeForRoute("501", { k: "streetcar", t: 0 }), "streetcar");
 });
 
 test("headsign, distance, and relative labels", () => {

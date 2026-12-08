@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Build the compact surface-stop index from the City of Toronto Surface GTFS.
+"""Build the compact stop index from City of Toronto GTFS.
 
-The BusTime GTFS-Realtime feeds key stops by this feed's stop_id (the public
-pole number lives in stop_code). Subway routes are not in this package.
-Route type 4 (operator shuttles) is left out.
+Bus and streetcar rows come from the Surface GTFS that matches BusTime, so
+live predictions can join on that feed's stop_id (the public pole number is
+stop_code). Subway platforms come from the merged TTC GTFS (route_type 1).
+Their ids are prefixed with "s" so they do not collide with surface ids or
+with the Line 1 shuttle bus. Route type 4 (operator shuttles) is left out.
 
 Outputs:
   data/version.json
@@ -28,10 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".cache"
 DATA = ROOT / "data"
-PACKAGE = (
-    "https://ckan0.cf.opendata.inter.prod-toronto.ca/api/3/action/package_show"
-    "?id=surface-routes-and-schedules-for-bustime"
-)
+CKAN = "https://ckan0.cf.opendata.inter.prod-toronto.ca/api/3/action/package_show?id="
+SURFACE_PACKAGE = CKAN + "surface-routes-and-schedules-for-bustime"
+MERGED_PACKAGE = CKAN + "merged-gtfs-ttc-routes-and-schedules"
 UA = "busroute-toronto/1.0 (+https://github.com/eddison-poon/busroute)"
 GEOHASH_PRECISION = 6
 BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz"
@@ -47,6 +48,8 @@ def nice(text: str) -> str:
 
 
 def kind_for(route_id: str, route_type: str) -> str:
+    if route_type == "1":
+        return "subway"
     try:
         number = int(route_id)
     except ValueError:
@@ -95,8 +98,8 @@ def geohash(lat: float, lon: float, precision: int = GEOHASH_PRECISION) -> str:
     return "".join(out)
 
 
-def discover_zip_url() -> str:
-    request = urllib.request.Request(PACKAGE, headers={"User-Agent": UA})
+def discover_zip_url(package_url: str) -> str:
+    request = urllib.request.Request(package_url, headers={"User-Agent": UA})
     with urllib.request.urlopen(request, timeout=60) as response:
         payload = json.load(response)
     resources = payload["result"]["resources"]
@@ -107,12 +110,21 @@ def discover_zip_url() -> str:
         or str(item.get("url", "")).lower().endswith(".zip")
     ]
     if not zips:
-        raise SystemExit("Surface GTFS package has no ZIP resource")
-    zips.sort(key=lambda item: (0 if "surface" in item.get("url", "").lower() else 1))
+        raise SystemExit(f"No ZIP resource for {package_url}")
+    zips.sort(key=lambda item: (0 if "surface" in item.get("url", "").lower() else 1, item.get("name") or ""))
     return zips[0]["url"]
 
 
-def download(url: str, dest: Path) -> None:
+def id_key(value: str) -> tuple:
+    text = str(value)
+    if text.startswith("s") and text[1:].isdigit():
+        return (1, int(text[1:]))
+    if text.isdigit():
+        return (0, int(text))
+    return (2, text)
+
+
+def download(url: str, dest: Path, label: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     etag_path = dest.with_suffix(dest.suffix + ".etag")
     headers = {"User-Agent": UA}
@@ -125,10 +137,10 @@ def download(url: str, dest: Path) -> None:
             etag = response.headers.get("ETag")
             if etag:
                 etag_path.write_text(etag, encoding="utf-8")
-            print(f"downloaded {dest.stat().st_size} bytes")
+            print(f"downloaded {label}: {dest.stat().st_size} bytes")
     except urllib.error.HTTPError as error:
         if error.code == 304 and dest.exists():
-            print("using cached Surface GTFS")
+            print(f"using cached {label}")
             return
         raise
 
@@ -165,11 +177,167 @@ def dumps(obj: object) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
+def read_services(gtfs_dir: Path, prefix: str = "") -> tuple[list[dict], dict]:
+    services = []
+    calendar = gtfs_dir / "calendar.txt"
+    with calendar.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            services.append(
+                {
+                    "id": prefix + row["service_id"],
+                    "days": [
+                        int(row["monday"]),
+                        int(row["tuesday"]),
+                        int(row["wednesday"]),
+                        int(row["thursday"]),
+                        int(row["friday"]),
+                        int(row["saturday"]),
+                        int(row["sunday"]),
+                    ],
+                    "start": row["start_date"],
+                    "end": row["end_date"],
+                }
+            )
+    exceptions: dict[str, dict[str, list[str]]] = {}
+    dates_path = gtfs_dir / "calendar_dates.txt"
+    if dates_path.exists() and dates_path.stat().st_size > 0:
+        with dates_path.open(newline="", encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                if not row.get("date"):
+                    continue
+                bucket = exceptions.setdefault(row["date"], {"add": [], "remove": []})
+                service_id = prefix + row["service_id"]
+                if row["exception_type"] == "1":
+                    bucket["add"].append(service_id)
+                elif row["exception_type"] == "2":
+                    bucket["remove"].append(service_id)
+    return services, exceptions
+
+
+def read_feed_info(gtfs_dir: Path) -> dict:
+    with (gtfs_dir / "feed_info.txt").open(newline="", encoding="utf-8") as handle:
+        return next(csv.DictReader(handle))
+
+
+def load_subway(surface_trip_ids: set[int]) -> dict:
+    """Platforms and trips for route_type 1 from the merged TTC GTFS."""
+    url = discover_zip_url(MERGED_PACKAGE)
+    print("subway source", url)
+    zip_path = CACHE / "completegtfs.zip"
+    download(url, zip_path, "merged GTFS")
+    gtfs_dir = CACHE / "gtfs-merged"
+    if gtfs_dir.exists():
+        # extractall overwrites; drop stale files from a previous feed shape
+        import shutil
+
+        shutil.rmtree(gtfs_dir)
+    gtfs_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as archive:
+        archive.extractall(gtfs_dir)
+
+    routes: dict[str, dict[str, object]] = {}
+    with (gtfs_dir / "routes.txt").open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row["route_type"] != "1":
+                continue
+            short = row["route_short_name"] or row["route_id"]
+            routes["s" + row["route_id"]] = {
+                "l": nice(row["route_long_name"]),
+                "k": "subway",
+                "t": 1,
+                "n": short,
+            }
+    print(f"subway routes {len(routes)}")
+
+    stops: dict[str, dict[str, object]] = {}
+    with (gtfs_dir / "stops.txt").open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if not row["stop_lat"] or not row["stop_lon"]:
+                continue
+            location_type = row.get("location_type") or "0"
+            if location_type not in {"", "0"}:
+                continue
+            lat = round(float(row["stop_lat"]), 6)
+            lon = round(float(row["stop_lon"]), 6)
+            stop_id = "s" + row["stop_id"]
+            stops[stop_id] = {
+                "i": stop_id,
+                "c": row.get("stop_code") or row["stop_id"],
+                "n": nice(row["stop_name"]),
+                "a": lat,
+                "o": lon,
+                "g": geohash(lat, lon),
+                "w": 1 if row.get("wheelchair_boarding") == "1" else 0,
+                "raw": row["stop_id"],
+            }
+
+    services, exceptions = read_services(gtfs_dir, prefix="s")
+    raw_routes = {key[1:]: value for key, value in routes.items()}
+    trip_rows: list[tuple[int, str, str, int, str]] = []
+    collided = 0
+    with (gtfs_dir / "trips.txt").open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row["route_id"] not in raw_routes:
+                continue
+            trip_id = row["trip_id"]
+            if not trip_id.isdigit():
+                continue
+            numeric = int(trip_id)
+            if numeric in surface_trip_ids:
+                collided += 1
+            headsign = nice(row.get("trip_headsign") or raw_routes[row["route_id"]]["l"])
+            direction = int(row["direction_id"] or "0")
+            trip_rows.append((numeric, "s" + row["route_id"], "s" + row["service_id"], direction, headsign))
+    print(f"subway trips {len(trip_rows)} id collisions with surface {collided}")
+    feed = read_feed_info(gtfs_dir)
+    return {
+        "dir": gtfs_dir,
+        "routes": routes,
+        "stops": stops,
+        "services": services,
+        "exceptions": exceptions,
+        "trip_rows": trip_rows,
+        "feed": feed,
+    }
+
+
+def consume_stop_times(path: Path, trips: dict, stops: dict, flat: dict, stop_prefix: str = "") -> tuple[int, int]:
+    used = 0
+    missing = 0
+    with path.open(newline="", encoding="utf-8") as handle:
+        for index, row in enumerate(csv.DictReader(handle), start=1):
+            if index % 500000 == 0:
+                print(f"  stop_times {path.parent.name} {index}", flush=True)
+            trip = trips.get(int(row["trip_id"])) if row["trip_id"].isdigit() else None
+            if trip is None:
+                missing += 1
+                continue
+            if row.get("pickup_type") == "1" and row.get("drop_off_type") == "1":
+                continue
+            minute = to_minutes(row.get("departure_time") or "")
+            if minute is None:
+                minute = to_minutes(row.get("arrival_time") or "")
+            if minute is None or minute < 0 or minute > 65535:
+                continue
+            stop_id = stop_prefix + row["stop_id"]
+            if stop_id not in stops:
+                continue
+            route_id, service_id, direction, head = trip
+            key = (stop_id, route_id, direction, head, service_id)
+            bucket = flat.get(key)
+            if bucket is None:
+                bucket = array("H")
+                flat[key] = bucket
+            bucket.append(minute)
+            used += 1
+    return used, missing
+
+
 def main() -> None:
-    url = discover_zip_url()
-    print("source", url)
+    url = discover_zip_url(SURFACE_PACKAGE)
+    print("surface source", url)
     zip_path = CACHE / "surfacegtfs.zip"
-    download(url, zip_path)
+    download(url, zip_path, "surface GTFS")
     gtfs_dir = CACHE / "gtfs"
     gtfs_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path) as archive:
@@ -186,6 +354,7 @@ def main() -> None:
                 "l": nice(row["route_long_name"]),
                 "k": kind_for(route_id, route_type),
                 "t": int(route_type),
+                "n": row["route_short_name"] or route_id,
             }
     print(f"routes kept {len(routes)}")
 
@@ -210,38 +379,7 @@ def main() -> None:
             }
     print(f"stops read {len(stops)}")
 
-    services = []
-    with (gtfs_dir / "calendar.txt").open(newline="", encoding="utf-8") as handle:
-        for row in csv.DictReader(handle):
-            services.append(
-                {
-                    "id": row["service_id"],
-                    "days": [
-                        int(row["monday"]),
-                        int(row["tuesday"]),
-                        int(row["wednesday"]),
-                        int(row["thursday"]),
-                        int(row["friday"]),
-                        int(row["saturday"]),
-                        int(row["sunday"]),
-                    ],
-                    "start": row["start_date"],
-                    "end": row["end_date"],
-                }
-            )
-    exceptions: dict[str, dict[str, list[str]]] = {}
-    dates_path = gtfs_dir / "calendar_dates.txt"
-    if dates_path.exists() and dates_path.stat().st_size > 0:
-        with dates_path.open(newline="", encoding="utf-8") as handle:
-            for row in csv.DictReader(handle):
-                if not row.get("date"):
-                    continue
-                bucket = exceptions.setdefault(row["date"], {"add": [], "remove": []})
-                if row["exception_type"] == "1":
-                    bucket["add"].append(row["service_id"])
-                elif row["exception_type"] == "2":
-                    bucket["remove"].append(row["service_id"])
-
+    services, exceptions = read_services(gtfs_dir)
     trip_rows: list[tuple[int, str, str, int, str]] = []
     with (gtfs_dir / "trips.txt").open(newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
@@ -254,48 +392,44 @@ def main() -> None:
             headsign = nice(row.get("trip_headsign") or routes[route_id]["l"])
             direction = int(row["direction_id"] or "0")
             trip_rows.append((int(trip_id), route_id, row["service_id"], direction, headsign))
+    surface_trip_ids = {row[0] for row in trip_rows}
+    subway = load_subway(surface_trip_ids)
+    routes.update(subway["routes"])
+    stops.update(subway["stops"])
+    services.extend(subway["services"])
+    for date, change in subway["exceptions"].items():
+        bucket = exceptions.setdefault(date, {"add": [], "remove": []})
+        bucket["add"].extend(change.get("add") or [])
+        bucket["remove"].extend(change.get("remove") or [])
+    trip_rows.extend(subway["trip_rows"])
+
     heads = sorted({row[4] for row in trip_rows})
     if len(heads) > 65535:
         raise SystemExit("too many headsigns for the trip index")
     head_index = {head: index for index, head in enumerate(heads)}
-    trips: dict[int, tuple[str, str, int, int]] = {}
+    surface_trips: dict[int, tuple[str, str, int, int]] = {}
+    subway_trips: dict[int, tuple[str, str, int, int]] = {}
+    bin_trips: dict[int, int] = {}
     for trip_id, route_id, service_id, direction, headsign in trip_rows:
-        trips[trip_id] = (route_id, service_id, direction, head_index[headsign])
-    print(f"trips {len(trips)} headsigns {len(heads)}")
+        head = head_index[headsign]
+        record = (route_id, service_id, direction, head)
+        if str(route_id).startswith("s"):
+            subway_trips[trip_id] = record
+            stored = trip_id if trip_id not in surface_trip_ids else trip_id + 2_000_000_000
+            if stored <= 0xFFFFFFFF:
+                bin_trips[stored] = head
+        else:
+            surface_trips[trip_id] = record
+            bin_trips[trip_id] = head
+    print(f"surface trips {len(surface_trips)} subway trips {len(subway_trips)} headsigns {len(heads)}")
 
-    # (stop, route, direction, head index, service) -> minutes
     flat: dict[tuple[str, str, int, int, str], array] = {}
-    used = 0
-    skipped_pass = 0
-    missing_trip = 0
-    with (gtfs_dir / "stop_times.txt").open(newline="", encoding="utf-8") as handle:
-        for index, row in enumerate(csv.DictReader(handle), start=1):
-            if index % 500000 == 0:
-                print(f"  stop_times {index}", flush=True)
-            trip = trips.get(int(row["trip_id"])) if row["trip_id"].isdigit() else None
-            if trip is None:
-                missing_trip += 1
-                continue
-            if row.get("pickup_type") == "1" and row.get("drop_off_type") == "1":
-                skipped_pass += 1
-                continue
-            minute = to_minutes(row.get("departure_time") or "") 
-            if minute is None:
-                minute = to_minutes(row.get("arrival_time") or "")
-            if minute is None or minute < 0 or minute > 65535:
-                continue
-            stop_id = row["stop_id"]
-            if stop_id not in stops:
-                continue
-            route_id, service_id, direction, head = trip
-            key = (stop_id, route_id, direction, head, service_id)
-            bucket = flat.get(key)
-            if bucket is None:
-                bucket = array("H")
-                flat[key] = bucket
-            bucket.append(minute)
-            used += 1
-    print(f"stop events {used} pass-through skipped {skipped_pass} other trips {missing_trip}")
+    used, missing = consume_stop_times(gtfs_dir / "stop_times.txt", surface_trips, stops, flat)
+    print(f"surface stop events {used} other rows {missing}")
+    sub_used, sub_missing = consume_stop_times(
+        subway["dir"] / "stop_times.txt", subway_trips, stops, flat, stop_prefix="s"
+    )
+    print(f"subway stop events {sub_used} other rows {sub_missing}")
 
     nested: dict[str, dict[tuple[str, int, int], dict[str, list[int]]]] = {}
     route_sets: dict[str, set[tuple[str, int, int]]] = defaultdict(set)
@@ -308,12 +442,12 @@ def main() -> None:
 
     cells: dict[str, dict[str, list]] = {}
     emitted_stops = []
-    for stop_id in sorted(nested, key=lambda value: int(value)):
+    for stop_id in sorted(nested, key=id_key):
         stop = stops[stop_id]
         patterns = []
         route_rows = []
         for (route_id, direction, head) in sorted(
-            route_sets[stop_id], key=lambda item: (int(item[0]), item[1], item[2])
+            route_sets[stop_id], key=lambda item: (id_key(item[0]), item[1], item[2])
         ):
             by_service = nested[stop_id][(route_id, direction, head)]
             encoded = [
@@ -337,21 +471,22 @@ def main() -> None:
         cells.setdefault(stop["g"], {})[stop_id] = patterns
     print(f"stops emitted {len(emitted_stops)} cells {len(cells)}")
 
-    feed = {}
-    with (gtfs_dir / "feed_info.txt").open(newline="", encoding="utf-8") as handle:
-        feed = next(csv.DictReader(handle))
+    feed = read_feed_info(gtfs_dir)
+    subway_feed = subway["feed"]
     built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    version = feed.get("feed_version") or built
+    version = f"{feed.get('feed_version') or 'surface'}+{subway_feed.get('feed_version') or 'subway'}"
+    starts = [item for item in (feed.get("feed_start_date"), subway_feed.get("feed_start_date")) if item]
+    ends = [item for item in (feed.get("feed_end_date"), subway_feed.get("feed_end_date")) if item]
     bundle = {
         "v": version,
-        "start": feed.get("feed_start_date") or "",
-        "end": feed.get("feed_end_date") or "",
+        "start": min(starts) if starts else "",
+        "end": max(ends) if ends else "",
         "built": built,
         "attribution": ATTRIBUTION,
         "services": services,
         "exceptions": exceptions,
         "heads": heads,
-        "routes": dict(sorted(routes.items(), key=lambda item: int(item[0]))),
+        "routes": dict(sorted(routes.items(), key=lambda item: id_key(item[0]))),
         "stops": emitted_stops,
     }
 
@@ -375,9 +510,9 @@ def main() -> None:
     import struct
 
     trip_bytes = bytearray(b"TRP1")
-    ordered = sorted(trips.items())
+    ordered = sorted(bin_trips.items())
     trip_bytes += struct.pack("<I", len(ordered))
-    for trip_id, (_route, _service, _direction, head) in ordered:
+    for trip_id, head in ordered:
         trip_bytes += struct.pack("<IH", trip_id, head)
     atomic_write(DATA / "trips.bin", bytes(trip_bytes))
     print(
@@ -398,10 +533,16 @@ def report_demo(bundle: dict, cells: dict) -> None:
             (stop["o"] - lon0) * 111_320 * math.cos(math.radians(lat0)),
         )
 
-    nearest = sorted(bundle["stops"], key=distance)[:5]
+    nearest = sorted(bundle["stops"], key=distance)[:8]
     print("demo pin Queen & Yonge")
     for stop in nearest:
-        print(f"  {distance(stop):6.0f}m {stop['c']} {stop['n']} routes {len(stop['r'])}")
+        modes = sorted({bundle["routes"][row[0]]["k"] for row in stop["r"]})
+        print(f"  {distance(stop):6.0f}m {stop['c']} {stop['n']} {modes}")
+    subway_near = [stop for stop in bundle["stops"] if any(str(row[0]).startswith("s") for row in stop["r"])]
+    subway_near.sort(key=distance)
+    print("nearest subway")
+    for stop in subway_near[:4]:
+        print(f"  {distance(stop):6.0f}m {stop['c']} {stop['n']}")
 
 
 if __name__ == "__main__":

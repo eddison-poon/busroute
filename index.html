@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111827">
-  <meta name="description" content="Nearby TTC buses and streetcars: stops, destinations, and the next arrivals.">
-  <title>Nearby · Toronto buses and streetcars</title>
+  <meta name="description" content="Nearby TTC subway, streetcar, and bus stops, with destinations and the next arrivals.">
+  <title>Nearby · Toronto subway, streetcars, and buses</title>
   <link rel="icon" href="favicon.svg">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="css/app.css">
@@ -15,7 +15,7 @@
   <header class="top">
     <div class="top-inner">
       <div>
-        <p class="eyebrow">Toronto surface transit</p>
+        <p class="eyebrow">Toronto transit</p>
         <h1>Nearby</h1>
       </div>
       <button type="button" id="refresh" class="btn ghost">Refresh</button>
@@ -46,13 +46,18 @@
       </details>
     </section>
     <div class="board">
+      <div class="modes" role="group" aria-label="Transit modes">
+        <button type="button" class="chip subway" data-mode="subway" aria-pressed="true">Subway</button>
+        <button type="button" class="chip streetcar" data-mode="streetcar" aria-pressed="true">Streetcar</button>
+        <button type="button" class="chip bus" data-mode="bus" aria-pressed="true">Bus</button>
+      </div>
       <div id="alerts" class="alerts" role="region" aria-label="Service alerts"></div>
       <main id="stops"></main>
     </div>
   </div>
   <footer>
     <p>Contains information licensed under the <a href="https://open.toronto.ca/open-data-licence/">Open Government Licence – Toronto</a>.</p>
-    <p>Schedules are the TTC surface GTFS published by the City of Toronto. Predictions come from the TTC BusTime GTFS-Realtime feeds. Subway arrivals are not listed.</p>
+    <p>Bus and streetcar schedules and live predictions use the TTC surface GTFS and BusTime. Subway arrivals use the published TTC timetable.</p>
   </footer>
   <noscript>
     <p class="banner">JavaScript is required to list nearby stops.</p>

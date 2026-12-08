@@ -1,8 +1,6 @@
 # Nearby
 
-A mobile-first dashboard for **TTC buses and streetcars** around a point in Toronto. It lists the nearest stops, the routes that serve them, where each one is going, and the next arrival times.
-
-Subway arrivals are not included. Surface predictions and subway predictions are different feeds, and this page stays with buses and streetcars.
+A mobile-first dashboard for **TTC subway, streetcars, and buses** around a point in Toronto. It lists the nearest stops, the routes that serve them, where each one is going, and the next arrival times. Subway, Streetcar, and Bus chips at the top of the list filter which modes you see. The walking time on each stop opens Google Maps directions.
 
 ## Open the site
 
@@ -23,7 +21,9 @@ There is a `.nojekyll` file so Pages serves the data files as-is.
 
 - Allow location, or leave the **Queen & Yonge** demo.
 - Search a Toronto address, drop a pin on the map, or type a latitude and longitude.
-- Read each stop’s pole number, walking distance, routes, destination, and the next few arrivals (minutes and clock time).
+- Filter with the Subway, Streetcar, and Bus chips. At least one stays on.
+- Read each stop’s pole number, walking distance, routes, destination, and the next few arrivals (minutes and clock time). The walk time opens Google Maps walking directions.
+- Subway times are the published timetable. Bus and streetcar times switch to live predictions when the data proxy is connected.
 - The list refreshes about every 25 seconds while the tab is visible. Scheduled times count down on their own. Live predictions are fetched again on that same interval.
 - Service alerts for the routes on screen show when the alerts feed has them.
 
@@ -33,8 +33,9 @@ Two official sources, no API key:
 
 | Piece | Source |
 | --- | --- |
-| Stops, routes, headsigns, timetable | [Surface routes and schedules for BusTime](https://open.toronto.ca/dataset/surface-routes-and-schedules-for-bustime/) (Open Toronto). This is the static GTFS that matches BusTime. |
-| Predicted arrivals and alerts | [TTC GTFS-Realtime](https://bustime.ttc.ca/gtfsrt/): `/trips` and `/alerts` (vehicles are the same family of feeds). |
+| Bus and streetcar stops, routes, headsigns, timetable | [Surface routes and schedules for BusTime](https://open.toronto.ca/dataset/surface-routes-and-schedules-for-bustime/) (Open Toronto). This is the static GTFS that matches BusTime. |
+| Subway platforms and timetable | [Merged GTFS TTC routes and schedules](https://open.toronto.ca/dataset/merged-gtfs-ttc-routes-and-schedules/), route type 1 only. Subway ids in the index are prefixed with `s` so they do not collide with surface ids. |
+| Predicted bus and streetcar arrivals, and alerts | [TTC GTFS-Realtime](https://bustime.ttc.ca/gtfsrt/): `/trips` and `/alerts`. Subway real-time is a different feed, so subway rows stay on the timetable. |
 
 The static feed is turned into a small index by `scripts/build_data.py`:
 
