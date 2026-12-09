@@ -16,6 +16,7 @@ import {
   walkMinutes,
   ymd,
 } from "./transit.js";
+import { placeFromFix, requestLocationFix } from "./geo.js";
 import { fetchBoard, resolveProxy } from "./realtime.js";
 
 const DEMO = { lat: 43.6525, lon: -79.3791, source: "demo", label: "Queen & Yonge" };
@@ -36,6 +37,7 @@ const state = {
   tripsLoading: null,
   renderToken: 0,
   liveToken: 0,
+  geoToken: 0,
   modes: { subway: true, streetcar: true, bus: true },
 };
 
@@ -121,28 +123,22 @@ function requestGeo() {
     return;
   }
   state.geo = "requesting";
+  const token = ++state.geoToken;
   renderBanner();
-  navigator.geolocation.getCurrentPosition(
-    (position) => {
+  requestLocationFix(navigator.geolocation)
+    .then((position) => {
+      if (token !== state.geoToken) return;
       state.geo = "granted";
       state.accuracy = position.coords.accuracy;
-      if (state.followGeo) {
-        setPlace({
-          lat: position.coords.latitude,
-          lon: position.coords.longitude,
-          source: "geo",
-          accuracy: position.coords.accuracy,
-        });
-      } else {
-        renderBanner();
-      }
-    },
-    (error) => {
-      state.geo = error.code === 1 ? "denied" : error.code === 3 ? "timeout" : "unavailable";
+      if (state.followGeo) setPlace(placeFromFix(position));
+      else renderBanner();
+    })
+    .catch((error) => {
+      if (token !== state.geoToken) return;
+      const code = error?.code;
+      state.geo = code === 1 ? "denied" : code === 3 ? "timeout" : "unavailable";
       renderBanner();
-    },
-    { enableHighAccuracy: true, timeout: 12000, maximumAge: 20000 },
-  );
+    });
 }
 
 function geoSentence() {
@@ -641,7 +637,6 @@ async function boot() {
   wire();
   renderBanner();
   renderPlace();
-  requestGeo();
   try {
     state.bundle = await loadBundle();
     state.proxy = await resolveProxy();
