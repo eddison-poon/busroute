@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import { DEMO } from "../js/demo.js";
 import { TripIndex, activeServiceIds, modeForRoute, nearestStops, nextDepartures } from "../js/transit.js";
 
 const bundle = JSON.parse(fs.readFileSync(new URL("../data/stops.json", import.meta.url), "utf8"));
@@ -20,7 +21,7 @@ test("published schedule covers the current board and the demo pin", () => {
   assert.ok(subwayServices.length >= 1);
   assert.ok(tuesday.some((id) => String(id).startsWith("s")));
 
-  const near = nearestStops(bundle.stops, 43.6525, -79.3791, 8);
+  const near = nearestStops(bundle.stops, DEMO.lat, DEMO.lon, 8);
   assert.ok(near[0].d < 80, `nearest stop was ${near[0].d} m`);
   const now = Date.parse("2026-12-08T20:00:00Z");
   let arrivals = 0;
@@ -42,15 +43,15 @@ test("published schedule covers the current board and the demo pin", () => {
     stop.r.some((route) => modeForRoute(route[0], bundle.routes[route[0]]) === "subway"),
   );
   assert.ok(subwayStops.length > 40, `subway stops ${subwayStops.length}`);
-  const queenSubway = nearestStops(subwayStops, 43.6525, -79.3791, 1);
-  assert.ok(queenSubway[0].d < 500, `nearest subway was ${queenSubway[0].d} m`);
-  const subwayStop = queenSubway[0].s;
+  const nearestSubway = nearestStops(subwayStops, DEMO.lat, DEMO.lon, 1);
+  assert.ok(nearestSubway[0].d < 600, `nearest subway was ${nearestSubway[0].d} m`);
+  const subwayStop = nearestSubway[0].s;
   const subwayCell = JSON.parse(fs.readFileSync(new URL(`../data/cells/${subwayStop.g}.json`, import.meta.url), "utf8"));
   const subwayArrivals = (subwayCell[subwayStop.i] || []).reduce(
     (count, row) => count + nextDepartures(row[3], bundle, now, 3).length,
     0,
   );
-  assert.ok(subwayArrivals >= 1, "expected a scheduled subway arrival near Queen");
+  assert.ok(subwayArrivals >= 1, "expected a scheduled subway arrival near 308 Jarvis Street");
 
   const index = TripIndex(tripBuffer.buffer.slice(tripBuffer.byteOffset, tripBuffer.byteOffset + tripBuffer.byteLength));
   assert.ok(index.count > 1000);

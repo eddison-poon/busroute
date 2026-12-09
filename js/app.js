@@ -21,10 +21,10 @@ import {
   walkMinutes,
   ymd,
 } from "./transit.js";
+import { DEMO, demoCopy } from "./demo.js";
 import { placeFromFix, requestLocationFix } from "./geo.js";
 import { fetchBoard, resolveProxy } from "./realtime.js";
 
-const DEMO = { lat: 43.6525, lon: -79.3791, source: "demo", label: "Queen & Yonge" };
 const REFRESH_MS = 25000;
 
 const state = {
@@ -158,15 +158,7 @@ function geoSentence() {
   if (source === "pin") return "Using the pin on the map.";
   if (source === "search") return `Using ${state.place.label}.`;
   if (source === "coords") return "Using the coordinates you entered.";
-  if (state.geo === "requesting") return "Showing the Queen & Yonge demo while your browser asks for location.";
-  if (state.geo === "denied") {
-    return "Location is blocked in this browser. Showing the Queen & Yonge demo. Search, drop a pin, or enter coordinates.";
-  }
-  if (state.geo === "timeout") return "Location timed out. Showing the Queen & Yonge demo.";
-  if (state.geo === "unavailable" || state.geo === "unsupported" || state.geo === "insecure") {
-    return "Location is unavailable. Showing the Queen & Yonge demo. Search, drop a pin, or enter coordinates.";
-  }
-  return "Showing the Queen & Yonge demo so you can look around without being in Toronto.";
+  return demoCopy(state.geo);
 }
 
 function feedSentence() {
@@ -204,7 +196,7 @@ function renderBanner() {
 
 function renderPlace() {
   const place = state.place;
-  if (place.source === "demo") $("place").textContent = "Downtown demo · Queen & Yonge";
+  if (place.source === "demo") $("place").textContent = place.label || DEMO.label;
   else if (place.source === "search") $("place").textContent = place.label;
   else if (place.source === "geo") $("place").textContent = "Your location";
   else if (place.source === "pin") $("place").textContent = "Dropped pin";
@@ -617,6 +609,7 @@ function wire() {
     state.followGeo = true;
     requestGeo();
   });
+  $("use-demo").textContent = DEMO.label;
   $("use-demo").addEventListener("click", () => {
     state.followGeo = false;
     state.geo = state.geo === "requesting" ? "requesting" : "demo";
