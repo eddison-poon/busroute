@@ -275,7 +275,28 @@ summary:focus-visible,
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  margin: 0 0 8px;
+}
+
+.quick-filter {
+  display: grid;
+  gap: 6px;
   margin: 0 0 12px;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.quick-filter input {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid #c5cad3;
+  border-radius: 12px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 500;
+  background: #fff;
+  color: inherit;
 }
 
 .chip {
