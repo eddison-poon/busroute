@@ -124,6 +124,9 @@ export function nearestStops(stops, lat, lon, limit = 8) {
   return ranked.slice(0, limit);
 }
 
+/** Nearest stops the quick filter reads. Wide enough that a route a block or two over still appears. */
+export const FILTER_POOL = 80;
+
 export function formatDistance(meters) {
   if (meters < 1000) return `${Math.round(meters)} m`;
   return `${(meters / 1000).toFixed(1)} km`;
@@ -180,6 +183,155 @@ export function describeHeadsign(headsign) {
   };
   const bound = compass ? boundMap[compass[1].toLowerCase()] : "";
   return { dest, bound };
+}
+
+/** Case-insensitive substring. An empty query matches every field. */
+export function includesQuery(query, ...parts) {
+  const needle = String(query ?? "").trim().toLowerCase();
+  if (!needle) return true;
+  return parts.some((part) => String(part ?? "").toLowerCase().includes(needle));
+}
+
+/** The place named after "towards" on a TTC headsign. Blank when the sign names no place. */
+export function signedDestination(headsign) {
+  const match = String(headsign || "").match(/towards\s+(.+)$/i);
+  return match ? match[1].trim() : "";
+}
+
+function terminusWords(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/\s+via\s+.*$/i, "")
+    .replace(/\bstn\b/g, "station")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/** True when two signed places are the same terminus, allowing "Stn" and a shorter leading form. */
+export function sameTerminus(signed, terminus) {
+  const left = terminusWords(signed);
+  const right = terminusWords(terminus);
+  if (!left.length || !right.length) return false;
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function routePatterns(stop) {
+  return stop?.r || [];
+}
+
+/**
+ * Usual destination of each direction, counted across the whole schedule.
+ * Short-turns are not termini. A tie goes to the name that sorts first.
+ * Map values are route id → Map(direction → destination).
+ */
+export function buildRouteEnds(stops, heads) {
+  const counts = new Map();
+  for (const stop of stops || []) {
+    for (const pattern of routePatterns(stop)) {
+      const text = heads?.[pattern[2]] || "";
+      if (/short turn/i.test(text)) continue;
+      const dest = signedDestination(text);
+      if (!dest) continue;
+      const routeId = String(pattern[0]);
+      const dir = pattern[1];
+      let byDir = counts.get(routeId);
+      if (!byDir) {
+        byDir = new Map();
+        counts.set(routeId, byDir);
+      }
+      let byDest = byDir.get(dir);
+      if (!byDest) {
+        byDest = new Map();
+        byDir.set(dir, byDest);
+      }
+      byDest.set(dest, (byDest.get(dest) || 0) + 1);
+    }
+  }
+  const ends = new Map();
+  for (const [routeId, byDir] of counts) {
+    const primary = new Map();
+    for (const [dir, byDest] of byDir) {
+      let best = "";
+      let bestCount = -1;
+      for (const [dest, count] of byDest) {
+        if (count > bestCount || (count === bestCount && dest < best)) {
+          best = dest;
+          bestCount = count;
+        }
+      }
+      if (best) primary.set(dir, best);
+    }
+    ends.set(routeId, primary);
+  }
+  return ends;
+}
+
+/**
+ * The other end of this trip.
+ * The signed destination has to be one of the route's termini. A short-working
+ * such as "towards Humber" or "towards Roncesvalles" does not inherit the other end.
+ */
+export function directionOrigin(routeEnds, routeId, signedDest) {
+  const primary = routeEnds?.get?.(String(routeId));
+  if (!primary || !signedDest) return "";
+  const termini = [...new Set(primary.values())];
+  const hit = termini.find((dest) => sameTerminus(signedDest, dest));
+  if (!hit) return "";
+  return termini.filter((dest) => dest !== hit && !sameTerminus(signedDest, dest)).join(" ");
+}
+
+/** Route number, route name, signed destination, and that trip's origin. */
+export function tripMatches(query, routeId, headsign, routes, routeEnds) {
+  const route = routes?.[String(routeId)] || {};
+  const number = route.n || String(routeId).replace(/^s/, "");
+  const dest = signedDestination(headsign);
+  const origin = directionOrigin(routeEnds, routeId, dest);
+  return includesQuery(query, number, route.l, dest, origin);
+}
+
+function routeEnabled(routeId, routes, modes) {
+  if (!modes) return true;
+  return modes[modeForRoute(routeId, routes?.[String(routeId)])] !== false;
+}
+
+/**
+ * Shortlist nearby stops.
+ * Matches the route number and name, the stop name, and the signed destination,
+ * plus that trip's other terminus. A stop whose name matches keeps its routes.
+ * Otherwise only matching routes stay, and a stop with none is dropped.
+ * An empty or blank query returns the list unchanged.
+ * `ranked` items are `{ s, d }` from nearestStops, or plain stop objects.
+ * When `modes` is set, a disabled mode is already off and cannot match.
+ */
+export function filterNearby(ranked, query, routes = {}, heads = [], routeEnds = new Map(), modes = null) {
+  const needle = String(query ?? "").trim();
+  if (!needle) return ranked || [];
+  const out = [];
+  for (const item of ranked || []) {
+    const stop = item?.s || item;
+    if (!stop) continue;
+    const patterns = routePatterns(stop).filter((pattern) => routeEnabled(pattern[0], routes, modes));
+    if (!patterns.length) continue;
+    const nameHit = includesQuery(needle, stop.n);
+    const kept = nameHit
+      ? patterns
+      : patterns.filter((pattern) => tripMatches(needle, pattern[0], heads[pattern[2]] || "", routes, routeEnds));
+    if (!kept.length) continue;
+    if (kept.length === routePatterns(stop).length) {
+      out.push(item);
+      continue;
+    }
+    const nextStop = { ...stop, r: kept };
+    out.push(item?.s ? { ...item, s: nextStop } : nextStop);
+  }
+  return out;
 }
 
 /**

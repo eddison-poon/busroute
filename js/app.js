@@ -1,18 +1,23 @@
 import {
+  FILTER_POOL,
   KIND_LABEL,
   TripIndex,
   alertCopy,
+  buildRouteEnds,
   describeHeadsign,
+  filterNearby,
   formatClock,
   focusArrivals,
   formatDistance,
   formatRelative,
+  includesQuery,
   kindFromRoute,
   mergeArrivals,
   modeForRoute,
   nearestStops,
   nextDepartures,
   torontoParts,
+  tripMatches,
   walkMinutes,
   ymd,
 } from "./transit.js";
@@ -39,6 +44,8 @@ const state = {
   liveToken: 0,
   geoToken: 0,
   modes: { subway: true, streetcar: true, bus: true },
+  query: "",
+  routeEnds: null,
 };
 
 const els = {};
@@ -289,7 +296,21 @@ function stopsForModes() {
 }
 
 function rankedStops(limit = 16) {
-  return nearestStops(stopsForModes(), state.place.lat, state.place.lon, limit);
+  const query = String(state.query || "").trim();
+  const pool = query ? Math.max(limit, FILTER_POOL) : limit;
+  const nearest = nearestStops(stopsForModes(), state.place.lat, state.place.lon, pool);
+  return filterNearby(
+    nearest,
+    state.query,
+    state.bundle.routes,
+    state.bundle.heads,
+    state.routeEnds,
+    state.modes,
+  );
+}
+
+function visibleStops() {
+  return rankedStops(16).slice(0, state.showCount);
 }
 
 function rowsFor(stop, now) {
@@ -323,7 +344,15 @@ function rowsFor(stop, now) {
     const bn = Number(routeMeta(b.route).badge);
     return an - bn || a.dir - b.dir || a.head - b.head;
   });
-  return focusArrivals(rows, now);
+  const visible = rows.filter((row) => rowVisible(stop, row));
+  return focusArrivals(visible, now);
+}
+
+function rowVisible(stop, row) {
+  const query = String(state.query || "").trim();
+  if (!query || includesQuery(query, stop.n)) return true;
+  const headsign = row.head >= 0 ? state.bundle.heads[row.head] || "" : "";
+  return tripMatches(query, row.route, headsign, state.bundle.routes, state.routeEnds);
 }
 
 function fillArrival(node, now) {
@@ -405,7 +434,11 @@ function renderStops(shown, more) {
   const now = Date.now();
   root.replaceChildren();
   if (!shown.length) {
-    root.append(el("p", { class: "empty" }, "No stops for the selected modes."));
+    const query = String(state.query || "").trim();
+    const message = query
+      ? "No stops or routes match the quick filter."
+      : "No stops for the selected modes.";
+    root.append(el("p", { class: "empty" }, message));
     return;
   }
   if (shown[0].d > 1200) {
@@ -517,7 +550,7 @@ async function renderBoard() {
 async function refreshLive(shown) {
   if (!state.proxy || !state.bundle) return;
   if (document.hidden) return;
-  const stops = shown || rankedStops(state.showCount);
+  const stops = shown || visibleStops();
   const ids = stops.map(({ s }) => s.i).filter((id) => /^\d+$/.test(id));
   if (!ids.length) return;
   const token = ++state.liveToken;
@@ -591,7 +624,7 @@ function wire() {
   });
   $("refresh").addEventListener("click", () => {
     paintTimes();
-    const shown = state.bundle ? rankedStops(state.showCount) : null;
+    const shown = state.bundle ? visibleStops() : null;
     void refreshLive(shown || undefined);
     if (!state.proxy) renderBanner();
   });
@@ -618,6 +651,13 @@ function wire() {
       void renderBoard();
     });
   });
+  const applyQuickFilter = () => {
+    state.query = $("quick-filter").value;
+    if (!state.bundle) return;
+    void renderBoard();
+  };
+  $("quick-filter").addEventListener("input", applyQuickFilter);
+  $("quick-filter").addEventListener("search", applyQuickFilter);
   $("coord-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const lat = Number($("lat").value);
@@ -639,6 +679,7 @@ async function boot() {
   renderPlace();
   try {
     state.bundle = await loadBundle();
+    state.routeEnds = buildRouteEnds(state.bundle.stops, state.bundle.heads);
     state.proxy = await resolveProxy();
     renderBanner();
     await renderBoard();
@@ -647,13 +688,13 @@ async function boot() {
     }, 15000);
     setInterval(() => {
       if (!document.hidden) {
-        void refreshLive(rankedStops(state.showCount));
+        void refreshLive(visibleStops());
       }
     }, REFRESH_MS);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden || !state.bundle) return;
       paintTimes();
-      void refreshLive(rankedStops(state.showCount));
+      void refreshLive(visibleStops());
     });
   } catch {
     $("stops").replaceChildren(
