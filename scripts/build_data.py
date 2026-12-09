@@ -525,7 +525,7 @@ def main() -> None:
 def report_demo(bundle: dict, cells: dict) -> None:
     import math
 
-    lat0, lon0 = 43.6525, -79.3791
+    lat0, lon0 = 43.66179, -79.37667
 
     def distance(stop: dict) -> float:
         return math.hypot(
@@ -534,7 +534,7 @@ def report_demo(bundle: dict, cells: dict) -> None:
         )
 
     nearest = sorted(bundle["stops"], key=distance)[:8]
-    print("demo pin Queen & Yonge")
+    print("demo pin 308 Jarvis Street")
     for stop in nearest:
         modes = sorted({bundle["routes"][row[0]]["k"] for row in stop["r"]})
         print(f"  {distance(stop):6.0f}m {stop['c']} {stop['n']} {modes}")

@@ -6,7 +6,7 @@ A mobile-first dashboard for **TTC subway, streetcars, and buses** around a poin
 
 **Live site:** https://eddison-poon.github.io/busroute/
 
-GitHub Pages serves this repository from the `main` branch, folder `/` (root). The page works on a phone or a laptop. It opens on a downtown demo pin at Queen & Yonge so you can review it without being in Toronto. Location is requested only when you click **Use my location**.
+GitHub Pages serves this repository from the `main` branch, folder `/` (root). The page works on a phone or a laptop. It opens on a pin at 308 Jarvis Street so you can review it without being in Toronto. Location is requested only when you click **Use my location**.
 
 If Pages is not serving that URL yet, enable it once:
 
@@ -19,7 +19,7 @@ There is a `.nojekyll` file so Pages serves the data files as-is.
 
 ## What you can do
 
-- Click **Use my location**, or leave the **Queen & Yonge** demo. The browser is not asked for location until that click.
+- Click **Use my location**, or stay on the **308 Jarvis Street** pin. The browser is not asked for location until that click.
 - Search a Toronto address, drop a pin on the map, or type a latitude and longitude.
 - Filter with the Subway, Streetcar, and Bus chips. At least one stays on.
 - Read each stop’s pole number, walking distance, routes, destination, and the next few arrivals (minutes and clock time). The walk time opens Google Maps walking directions.
@@ -93,4 +93,4 @@ The same sentence is in the page footer. The timetable and the realtime feeds ar
 node --test
 ```
 
-That checks the Toronto timetable math (including overnight trips), the GTFS-Realtime decoder, and that the Queen & Yonge demo pin has real stops and afternoon arrivals in the built index.
+That checks the Toronto timetable math (including overnight trips), the GTFS-Realtime decoder, and that the 308 Jarvis Street pin has real stops and afternoon arrivals in the built index.
